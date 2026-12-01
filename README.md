@@ -59,8 +59,12 @@ packaging/sparkle/fetch.sh             # once: the pinned Sparkle, which the app
 swift run Ambience <file>              # no bundle, no updater
 swift test
 packaging/bundle.sh release            # target/release/Ambience.app
+open target/release/Ambience.app       # run the bundle
+rm -rf /Applications/Ambience.app && ditto target/release/Ambience.app /Applications/Ambience.app  # install
 ```
 
+- `swift run` and the bundles use the real state file. Quit an installed
+  Ambience first: two copies would both write it.
 - `bundle.sh release` builds a universal app (arm64 and x86_64). `bundle.sh debug`
   builds for this Mac only, into `target/debug/Ambience.app`.
 - `bundle.sh` signs with a Developer ID certificate from the keychain if there is

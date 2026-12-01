@@ -270,31 +270,44 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 }
 
-/// The window's background and drop target. In the mini player the desktop shows
-/// through, blurred, under a tint of the window colour; the full window is opaque.
+/// The window's background and drop target. The full window is opaque. In the mini
+/// player the desktop shows through: on macOS 26 and later through the system glass,
+/// before that blurred under a tint of the window colour.
 @MainActor
 final class RootView: NSView {
     var onDrop: (String) -> Void = { _ in }
     var isTranslucent = false {
         didSet {
             if isTranslucent != oldValue {
-                blur.isHidden = !isTranslucent
-                tint.alpha = isTranslucent ? 0.8 : 1
+                backdrop.isHidden = !isTranslucent
+                tint.alpha = isTranslucent ? (hasGlass ? 0 : 0.8) : 1
             }
         }
     }
 
-    private let blur = NSVisualEffectView()
+    private let backdrop: NSView
+    private let hasGlass: Bool
     private let tint = TintView()
 
     init() {
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            backdrop = glass
+            hasGlass = true
+        } else {
+            let blur = NSVisualEffectView()
+            blur.material = .underWindowBackground
+            blur.blendingMode = .behindWindow
+            // Also while the window is inactive.
+            blur.state = .active
+            backdrop = blur
+            hasGlass = false
+        }
         super.init(frame: .zero)
-        blur.material = .underWindowBackground
-        blur.blendingMode = .behindWindow
-        // Also while the window is inactive.
-        blur.state = .active
-        blur.isHidden = true
-        for view in [blur, tint] as [NSView] {
+        updateGlassTint()
+        backdrop.isHidden = true
+        for view in [backdrop, tint] as [NSView] {
             view.autoresizingMask = [.width, .height]
             view.frame = bounds
             addSubview(view)
@@ -304,6 +317,20 @@ final class RootView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateGlassTint()
+    }
+
+    /// Plain glass is too clear over busy desktops; tinted toward the window colour
+    /// it looks frosted, like the system's own mini players.
+    private func updateGlassTint() {
+        guard #available(macOS 26.0, *), let glass = backdrop as? NSGlassEffectView else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            glass.tintColor = NSColor.windowBackgroundColor.withAlphaComponent(0.6)
+        }
+    }
 
     private func droppedPath(_ sender: NSDraggingInfo) -> String? {
         let urls = sender.draggingPasteboard.readObjects(
