@@ -2,8 +2,9 @@ bgm-audio — TODO
 ================
 
 Goal: lightweight macOS player for long BGM/ambience files, replacing a
-browser tab left open for background music. Personal use. Rust + GPUI,
-webby look is fine.
+browser tab left open for background music. Personal use. Swift + AppKit
+with the system's own controls (ported from Rust + GPUI after 0.2.2; the
+Windows version was dropped with the port).
 
 Done (first pass, needs testing by hand)
 - [x] AVPlayer playback: play/pause, seek, ±10 s, volume, loop
@@ -27,26 +28,19 @@ Next
 - [x] Mini player toggle (chevron next to the controls), remembered
 - [x] Developer ID signing (hardened runtime) in bundle.sh; NOTARIZE=1 for notarization
 - [x] Notarization: NOTARIZE=1 packaging/bundle.sh (keychain profile "notary")
-- [x] File associations in Info.plist ("Open With", Dock drop; rank Alternate) + on_open_urls handling
+- [x] File associations in Info.plist ("Open With", Dock drop; rank Alternate)
 - [x] App icon
 - [x] App menu: Services, Hide (cmd-h), Hide Others (alt-cmd-h), Show All
-- [x] Volume: gpui-component Slider (click + drag), saved 300 ms after it settles
-- [x] UI on gpui-component (Button, Switch, TabBar, Slider, scrollbar); progress bar drags to scrub
-- [x] gpui-component 0.7.3 on gpui-pre 0.3.9 (follows its exact pin); vendored copy removed
+- [x] Volume slider (click + drag), saved 300 ms after it settles
+- [x] Progress bar drags to scrub
 - [x] Colours follow the system: light/dark appearance + accent colour (live)
 - [x] View menu: Follow System / Light Mode / Dark Mode (NSApp.appearance), remembered
-- [x] Display name "Ambience" (Dock, menus, window, Ambience.app); bundle ID, state folder and crate stay bgm-audio
+- [x] Display name "Ambience" (Dock, menus, window, Ambience.app); bundle ID and state folder stay bgm-audio
 - [x] Sparkle updates: packaging/release.sh publishes zip + appcast.xml per GitHub release
 - [x] Homebrew: fsvehla/tap/ambience (auto_updates), bumped by release.sh
+- [x] Mini player: desktop blurred behind it, readable over white or black
+- [x] Port to Swift + AppKit (Swift package, no Xcode project): native controls, same
+      state.json, same bundle ID and Sparkle feed; universal release build
+- [x] End of file caught from AVPlayerItem's notification (loop / back to start)
+- [ ] Check Now Playing, media keys and mic auto-pause by hand after the port
 - [ ] Menu bar extra instead of / in addition to the window?
-
-Windows (maybe)
-- [x] macOS code behind src/platform (player, now_playing, mic, updater, appearance, files)
-- [x] Test VM: VMware Fusion + Windows 11 Arm (snapshot "clean"), plus the gaming PC over SSH
-- [x] src/platform/windows: playback + chapters (MediaPlayer + mp4ameta), media controls (SMTC)
-- [x] Windows: menus as a native popup from a "⋯" button; light/dark choice, dark title bar, accent colour
-- [x] Windows updates: WinSparkle + zip per arch in releases (appcast-windows.xml)
-- [ ] Later (future feature): mic auto-pause on Windows (WASAPI capture sessions)
-- Not planned on Windows: file associations / "Open With" (no installer)
-- [x] Targets: aarch64-pc-windows-msvc (test VM) and x86_64-pc-windows-msvc (gaming PC); one artifact per arch
-- [x] CI: windows-11-arm and windows-latest (x64) builds on GitHub Actions

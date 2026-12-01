@@ -1,5 +1,6 @@
 testdata/
 /target
+.build/
 packaging/icon/build/
 README.local.md
 packaging/sparkle/dist/

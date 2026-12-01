@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds target/<profile>/Ambience.app around the cargo binary (bgm-audio) and signs it.
+# Builds target/<profile>/Ambience.app around the SwiftPM binary and signs it.
+# Release builds are universal (arm64 + x86_64), debug builds are for this Mac only.
 #
 # Usage: packaging/bundle.sh [debug|release]
 #
@@ -35,18 +36,45 @@ newest_developer_id() {
   echo "$best"
 }
 
-if [ "$profile" = release ]; then cargo build --release; else cargo build; fi
+case "$profile" in
+  release) config=release archs="arm64 x86_64" ;;
+  debug) config=debug archs=$(uname -m) ;;
+  *) echo "usage: $0 [debug|release]" >&2; exit 1 ;;
+esac
+
+# Sparkle (updates): pinned download, see packaging/sparkle/fetch.sh. The app links
+# against it (Package.swift), so it has to be there before the build.
+packaging/sparkle/fetch.sh
+
+# Builds one architecture and prints the binary's path. The deployment target comes
+# from Package.swift (the same as LSMinimumSystemVersion). SwiftPM records it as the
+# SDK version too; the linker flag puts the real SDK version there, which is what
+# AppKit looks at to decide how current the app's look and behaviour may be.
+min_os=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" packaging/Info.plist)
+sdk=$(xcrun --sdk macosx --show-sdk-version)
+build() {
+  set -- -c "$config" --triple "$1-apple-macosx$min_os" --product Ambience \
+    -Xlinker -platform_version -Xlinker macos -Xlinker "$min_os" -Xlinker "$sdk"
+  swift build "$@" >&2
+  echo "$(swift build "$@" --show-bin-path)/Ambience"
+}
+
 app="target/$profile/Ambience.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 cp packaging/Info.plist "$app/Contents/Info.plist"
 # Icon is rendered from packaging/icon/icon.html by packaging/icon/render.sh.
 cp packaging/icon/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
-cp "target/$profile/bgm-audio" "$app/Contents/MacOS/Ambience"
+# swift build puts the product of every --triple in the same folder (.build/out/Products/
+# <Config>), so each architecture's binary is copied aside before the next build.
+slices=$(mktemp -d)
+trap 'rm -rf "$slices"' EXIT
+for arch in $archs; do
+  cp "$(build "$arch")" "$slices/$arch"
+done
+lipo -create "$slices"/* -output "$app/Contents/MacOS/Ambience"
 
-# Sparkle (updates): pinned download, see packaging/sparkle/fetch.sh. The XPC services
-# are only needed by sandboxed apps; this one isn't, so leave them out.
-packaging/sparkle/fetch.sh
+# The XPC services are only needed by sandboxed apps; this one isn't, so leave them out.
 sparkle="$app/Contents/Frameworks/Sparkle.framework"
 ditto packaging/sparkle/dist/Sparkle.framework "$sparkle"
 rm -rf "$sparkle/Versions/B/XPCServices" "$sparkle/XPCServices"
