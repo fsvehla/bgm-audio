@@ -1,5 +1,5 @@
 // The upper part of the window: artwork, titles, progress bar, transport buttons
-// and the options row.
+// and the volume row.
 
 import AppKit
 
@@ -11,23 +11,25 @@ final class PlayerView: NSView {
     var onOpen: () -> Void = {}
 
     private let artwork = ArtworkView()
-    private let titleLabel = label(size: 16, weight: .semibold)
-    private let subtitleLabel = label(size: 12, color: .secondaryLabelColor, truncate: .byTruncatingMiddle)
+    private let titleLabel = label(style: .title2, weight: .semibold)
+    private let subtitleLabel = label(style: .callout, color: .secondaryLabelColor, truncate: .byTruncatingMiddle)
     private let progress = TrackingSlider()
     private let markers = MarkerOverlay()
-    private let elapsedLabel = label(size: 12, color: .secondaryLabelColor)
-    private let remainingLabel = label(size: 12, color: .secondaryLabelColor)
+    private let elapsedLabel = label(style: .callout, digits: true, color: .secondaryLabelColor)
+    private let remainingLabel = label(style: .callout, digits: true, color: .secondaryLabelColor)
     private var previousButton: NSButton!
     private var playButton: NSButton!
     private var nextButton: NSButton!
+    private var loopButton: NSButton!
     private var compactButton: NSButton!
-    private let loopSwitch = NSSwitch()
-    private let micSwitch = NSSwitch()
-    private let micLabel = label(size: 12)
+    private let micLabel = label(style: .callout, color: .secondaryLabelColor)
     private let volume = TrackingSlider()
     private var options: NSView!
     private var playing: NSStackView!
     private var placeholder: PlaceholderView!
+    /// What the play button and the mini player toggle show now; nil before the first refresh.
+    private var shownPlaying: Bool?
+    private var shownCompact: Bool?
 
     init(controller: PlayerController) {
         self.controller = controller
@@ -66,45 +68,43 @@ final class PlayerView: NSView {
         }
         let bar = stack(.vertical, spacing: 4, alignment: .leading, [scrubber, times])
 
-        // Transport buttons in the middle, the mini player toggle at the right.
-        previousButton = button(
-            symbol: "backward.end.fill", tooltip: "Previous chapter", target: self,
+        // Loop at the left, transport buttons in the middle, the mini player toggle
+        // at the right. Plain symbols, as in the system's players.
+        let small = NSSize(width: 36, height: 32)
+        previousButton = symbolButton(
+            "backward.end.fill", size: 15, box: small, tooltip: "Previous Chapter", target: self,
             action: #selector(previousChapter))
-        let back = button(title: "−10s", target: self, action: #selector(skipBack))
-        playButton = button(title: "Play", target: self, action: #selector(togglePlay))
-        playButton.bezelColor = .controlAccentColor
-        playButton.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
-        let forward = button(title: "+10s", target: self, action: #selector(skipForward))
-        nextButton = button(
-            symbol: "forward.end.fill", tooltip: "Next chapter", target: self,
+        let back = symbolButton(
+            "gobackward.10", size: 19, box: small, tooltip: "Back 10 Seconds", target: self,
+            action: #selector(skipBack))
+        playButton = symbolButton(
+            "play.fill", size: 28, box: NSSize(width: 48, height: 36), tooltip: "Play", target: self,
+            action: #selector(togglePlay))
+        let forward = symbolButton(
+            "goforward.10", size: 19, box: small, tooltip: "Forward 10 Seconds", target: self,
+            action: #selector(skipForward))
+        nextButton = symbolButton(
+            "forward.end.fill", size: 15, box: small, tooltip: "Next Chapter", target: self,
             action: #selector(nextChapter))
-        let transport = stack(.horizontal, spacing: 8, alignment: .centerY, [
+        let transport = stack(.horizontal, spacing: 6, alignment: .centerY, [
             previousButton, back, playButton, forward, nextButton,
         ])
-        compactButton = button(
-            symbol: "chevron.up", tooltip: "Mini player", target: self, action: #selector(toggleCompact))
-        compactButton.isBordered = false
+        loopButton = symbolButton(
+            "repeat", size: 15, box: small, tooltip: "Loop", target: self, action: #selector(toggleLoop))
+        compactButton = symbolButton(
+            "arrow.down.right.and.arrow.up.left", size: 14, box: small, tooltip: "Mini Player",
+            target: self, action: #selector(toggleCompact))
         compactButton.contentTintColor = .secondaryLabelColor
         let controls = NSView()
-        for view in [transport, compactButton!] {
+        for view in [loopButton!, transport, compactButton!] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             controls.addSubview(view)
         }
-        // Centred while there is room; in a narrow window the toggle keeps its place.
+        // Centred while there is room; in a narrow window the side buttons keep their place.
         let centred = transport.centerXAnchor.constraint(equalTo: controls.centerXAnchor)
         centred.priority = .defaultHigh
 
-        // Options: loop, microphone auto-pause, volume.
-        for (control, action) in [(loopSwitch, #selector(toggleLoop)), (micSwitch, #selector(toggleMic))] {
-            control.controlSize = .small
-            control.target = self
-            control.action = action
-            control.refusesFirstResponder = true
-        }
-        loopSwitch.setAccessibilityLabel("Loop")
-        micSwitch.setAccessibilityLabel("Pause when mic is in use")
-        let loopLabel = label("Loop", size: 12)
-        loopLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // Options: who is using the microphone (only while someone is), and the volume.
         volume.minValue = 0
         volume.maxValue = 1
         volume.isContinuous = true
@@ -112,15 +112,11 @@ final class PlayerView: NSView {
         volume.target = self
         volume.action = #selector(volumeChanged)
         volume.setAccessibilityLabel("Volume")
-        let volumeLabel = label("Vol", size: 12, color: .secondaryLabelColor)
-        volumeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let switches = stack(.horizontal, spacing: 6, alignment: .centerY, [
-            loopSwitch, loopLabel, micSwitch, micLabel,
+        let volumeRow = stack(.horizontal, spacing: 6, alignment: .centerY, [
+            symbolView("speaker.fill", size: 11), volume, symbolView("speaker.wave.3.fill", size: 11),
         ])
-        switches.setCustomSpacing(16, after: loopLabel)
-        let volumeRow = stack(.horizontal, spacing: 8, alignment: .centerY, [volumeLabel, volume])
         let optionsRow = NSView()
-        for view in [switches, volumeRow] {
+        for view in [micLabel, volumeRow] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             optionsRow.addSubview(view)
         }
@@ -155,20 +151,21 @@ final class PlayerView: NSView {
             centred,
             transport.topAnchor.constraint(equalTo: controls.topAnchor),
             transport.bottomAnchor.constraint(equalTo: controls.bottomAnchor),
-            transport.leadingAnchor.constraint(greaterThanOrEqualTo: controls.leadingAnchor),
+            transport.leadingAnchor.constraint(greaterThanOrEqualTo: loopButton.trailingAnchor, constant: 8),
             transport.trailingAnchor.constraint(lessThanOrEqualTo: compactButton.leadingAnchor, constant: -8),
-            compactButton.trailingAnchor.constraint(equalTo: controls.trailingAnchor),
+            // The symbols line up with the edges of the rows above and below.
+            loopButton.leadingAnchor.constraint(equalTo: controls.leadingAnchor, constant: -8),
+            loopButton.centerYAnchor.constraint(equalTo: controls.centerYAnchor),
+            compactButton.trailingAnchor.constraint(equalTo: controls.trailingAnchor, constant: 8),
             compactButton.centerYAnchor.constraint(equalTo: controls.centerYAnchor),
-            compactButton.widthAnchor.constraint(equalToConstant: 32),
-            playButton.widthAnchor.constraint(equalToConstant: 88),
 
-            switches.leadingAnchor.constraint(equalTo: optionsRow.leadingAnchor),
-            switches.topAnchor.constraint(equalTo: optionsRow.topAnchor),
-            switches.bottomAnchor.constraint(equalTo: optionsRow.bottomAnchor),
-            switches.trailingAnchor.constraint(lessThanOrEqualTo: volumeRow.leadingAnchor, constant: -12),
             volumeRow.trailingAnchor.constraint(equalTo: optionsRow.trailingAnchor),
-            volumeRow.centerYAnchor.constraint(equalTo: optionsRow.centerYAnchor),
-            volume.widthAnchor.constraint(equalToConstant: 90),
+            volumeRow.topAnchor.constraint(equalTo: optionsRow.topAnchor),
+            volumeRow.bottomAnchor.constraint(equalTo: optionsRow.bottomAnchor),
+            volume.widthAnchor.constraint(equalToConstant: 100),
+            micLabel.leadingAnchor.constraint(equalTo: optionsRow.leadingAnchor),
+            micLabel.centerYAnchor.constraint(equalTo: optionsRow.centerYAnchor),
+            micLabel.trailingAnchor.constraint(lessThanOrEqualTo: volumeRow.leadingAnchor, constant: -12),
 
             playing.topAnchor.constraint(equalTo: topAnchor),
             playing.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -230,30 +227,47 @@ final class PlayerView: NSView {
         markers.markers = track.chapters.dropFirst().map { $0.start / track.duration }
         markers.knobPosition = progress.doubleValue
         elapsedLabel.stringValue = formatTime(position)
-        remainingLabel.stringValue = "-" + formatTime(track.duration - position)
+        remainingLabel.stringValue = "−" + formatTime(track.duration - position)
+        progress.setAccessibilityValueDescription(
+            "\(spokenTime(position)) of \(spokenTime(track.duration))")
 
         let hasChapters = !track.chapters.isEmpty
         previousButton.isHidden = !hasChapters
         nextButton.isHidden = !hasChapters
-        playButton.title = player.isPlaying ? "Pause" : "Play"
-        compactButton.image = NSImage(
-            systemSymbolName: compact ? "chevron.down" : "chevron.up",
-            accessibilityDescription: nil)
-        compactButton.toolTip = compact ? "Show everything" : "Mini player"
-        compactButton.setAccessibilityLabel(compactButton.toolTip)
+        let isPlaying = player.isPlaying
+        if isPlaying != shownPlaying {
+            shownPlaying = isPlaying
+            playButton.image = symbol(isPlaying ? "pause.fill" : "play.fill", size: 28)
+            playButton.toolTip = isPlaying ? "Pause" : "Play"
+            playButton.setAccessibilityLabel(playButton.toolTip)
+        }
+        if compact != shownCompact {
+            shownCompact = compact
+            compactButton.image = symbol(
+                compact ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left",
+                size: 14)
+            compactButton.toolTip = compact ? "Full Window" : "Mini Player"
+            compactButton.setAccessibilityLabel(compactButton.toolTip)
+        }
+        let looping = controller.state.looping
+        loopButton.contentTintColor = looping ? .controlAccentColor : .secondaryLabelColor
+        loopButton.toolTip = looping ? "Loop: On" : "Loop: Off"
+        loopButton.setAccessibilityValue(looping ? "on" : "off")
 
         options.isHidden = compact
-        loopSwitch.state = controller.state.looping ? .on : .off
-        micSwitch.state = controller.state.micAutoPause ? .on : .off
-        micLabel.stringValue =
-            switch (controller.micApp, controller.autoPaused) {
-            case (let app?, true): "Paused: mic in use by \(app)"
-            case (let app?, false): "Mic in use by \(app)"
-            default: "Pause when mic is in use"
-            }
+        // Shown only while another app uses the microphone.
+        if let app = controller.micApp {
+            let name = appName(bundleID: app)
+            micLabel.stringValue =
+                controller.autoPaused
+                ? "Paused: \(name) is using the microphone" : "\(name) is using the microphone"
+            micLabel.toolTip = micLabel.stringValue
+        }
+        micLabel.isHidden = controller.micApp == nil
         if !volume.isDragging {
             volume.floatValue = controller.state.volume
         }
+        volume.setAccessibilityValueDescription("\(Int((controller.state.volume * 100).rounded())) percent")
     }
 
     @objc private func scrubbed() {
@@ -270,7 +284,6 @@ final class PlayerView: NSView {
     @objc private func previousChapter() { controller.previousChapter() }
     @objc private func nextChapter() { controller.nextChapter() }
     @objc private func toggleLoop() { controller.toggleLoop() }
-    @objc private func toggleMic() { controller.toggleMicAutoPause() }
     @objc private func toggleCompact() { onToggleCompact() }
     @objc private func open() { onOpen() }
 }

@@ -42,5 +42,13 @@ Next
 - [x] Port to Swift + AppKit (Swift package, no Xcode project): native controls, same
       state.json, same bundle ID and Sparkle feed; universal release build
 - [x] End of file caught from AVPlayerItem's notification (loop / back to start)
+- [x] Mac conventions pass: SF Symbol transport, loop button, full menus (About, Close,
+      Open Recent, Appearance, Float on Top, Loop, mic auto-pause), Dock menu, list with
+      selection / double-click / context menu / Delete / swipe, ⌘↑/⌘↓ volume, alert sheet
+      for files that don't open, audio-only Open panel and drops, drop highlight
+- [x] Closing the window keeps playing; Dock click or Window → Ambience (⌘0) reopens
+- [x] No full screen: zoom fits the content. Mini player has a fixed height
 - [ ] Check Now Playing, media keys and mic auto-pause by hand after the port
+- [ ] Check by hand: drop highlight, swipe to remove, Dock icon reopen, mic status
+      line (app name), Tab order with Full Keyboard Access, macOS 14/15 look
 - [ ] Menu bar extra instead of / in addition to the window?

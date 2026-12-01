@@ -4,18 +4,24 @@ import AppKit
 import ImageIO
 
 extension NSFont {
-    /// System font with fixed-width digits, so times don't jitter.
-    static func digits(_ size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
-        .monospacedDigitSystemFont(ofSize: size, weight: weight)
+    /// The system font of a text style, optionally heavier and with fixed-width
+    /// digits (for times, so they don't jitter).
+    static func text(_ style: NSFont.TextStyle, weight: NSFont.Weight = .regular, digits: Bool = false)
+        -> NSFont
+    {
+        let size = NSFont.preferredFont(forTextStyle: style).pointSize
+        return digits
+            ? .monospacedDigitSystemFont(ofSize: size, weight: weight)
+            : .systemFont(ofSize: size, weight: weight)
     }
 }
 
 @MainActor
-func label(_ text: String = "", size: CGFloat = 13, weight: NSFont.Weight = .regular,
-    color: NSColor = .labelColor, truncate: NSLineBreakMode = .byTruncatingTail
+func label(_ text: String = "", style: NSFont.TextStyle = .body, weight: NSFont.Weight = .regular,
+    digits: Bool = false, color: NSColor = .labelColor, truncate: NSLineBreakMode = .byTruncatingTail
 ) -> NSTextField {
     let field = NSTextField(labelWithString: text)
-    field.font = .digits(size, weight: weight)
+    field.font = .text(style, weight: weight, digits: digits)
     field.textColor = color
     field.lineBreakMode = truncate
     field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -34,22 +40,59 @@ func stack(_ orientation: NSUserInterfaceLayoutOrientation, spacing: CGFloat,
     return stack
 }
 
-/// A push button that keeps keyboard focus out of the way: the keys belong to playback.
 @MainActor
-func button(title: String = "", symbol: String? = nil, tooltip: String? = nil, target: AnyObject,
+func symbol(_ name: String, size: CGFloat, weight: NSFont.Weight = .regular) -> NSImage? {
+    NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(pointSize: size, weight: weight))
+}
+
+/// A borderless button that shows an SF Symbol, in a box of `box` points.
+@MainActor
+func symbolButton(_ name: String, size: CGFloat, box: NSSize, tooltip: String, target: AnyObject,
     action: Selector
 ) -> NSButton {
-    let button = NSButton(title: title, target: target, action: action)
-    if let symbol {
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)
-        button.imagePosition = .imageOnly
-    }
-    button.bezelStyle = .push
-    button.controlSize = .large
+    let button = NSButton(title: "", target: target, action: action)
+    button.image = symbol(name, size: size)
+    button.imagePosition = .imageOnly
+    button.imageScaling = .scaleNone
+    button.isBordered = false
+    button.contentTintColor = .labelColor
     button.toolTip = tooltip
-    button.refusesFirstResponder = true
-    button.setAccessibilityLabel(tooltip ?? title)
+    button.setAccessibilityLabel(tooltip)
+    button.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+        button.widthAnchor.constraint(equalToConstant: box.width),
+        button.heightAnchor.constraint(equalToConstant: box.height),
+    ])
     return button
+}
+
+/// A small symbol that is not a control (the speakers at the ends of the volume slider).
+@MainActor
+func symbolView(_ name: String, size: CGFloat, color: NSColor? = .secondaryLabelColor) -> NSImageView {
+    let view = NSImageView()
+    view.image = symbol(name, size: size)
+    view.contentTintColor = color
+    view.setContentHuggingPriority(.required, for: .horizontal)
+    view.setContentCompressionResistancePriority(.required, for: .horizontal)
+    // Decoration: the control next to it carries the label.
+    view.setAccessibilityElement(false)
+    return view
+}
+
+/// The name of the app with this bundle ID as the Finder shows it, or the ID itself.
+@MainActor
+func appName(bundleID: String) -> String {
+    if let name = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?
+        .localizedName, !name.isEmpty
+    {
+        return name
+    }
+    if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+        return FileManager.default.displayName(atPath: url.path).replacingOccurrences(
+            of: ".app", with: "")
+    }
+    return bundleID
 }
 
 /// A slider that knows while it is being dragged, and shortly after.
@@ -59,8 +102,6 @@ final class TrackingSlider: NSSlider {
 
     /// Don't pull the knob back to the player's position this soon after a drag.
     var isSettled: Bool { !isDragging && Date().timeIntervalSince(lastDrag) > 0.6 }
-
-    override var acceptsFirstResponder: Bool { false }
 
     override func mouseDown(with event: NSEvent) {
         isDragging = true
@@ -192,8 +233,8 @@ final class ArtworkView: NSView {
 final class PlaceholderView: NSView {
     init(target: AnyObject, action: Selector) {
         super.init(frame: .zero)
-        let open = button(title: "Open…", target: target, action: action)
-        open.controlSize = .regular
+        let open = NSButton(title: "Open…", target: target, action: action)
+        open.bezelStyle = .push
         let content = stack(.vertical, spacing: 12, alignment: .centerX, [
             label("Drop an audio file here", color: .secondaryLabelColor), open,
         ])

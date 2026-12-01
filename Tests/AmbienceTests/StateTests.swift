@@ -18,6 +18,44 @@ import Testing
         #expect(state.appearance == .system)
         #expect(!state.compact)
         #expect(state.expandedHeight == nil)
+        #expect(!state.floatOnTop)
+        #expect(state.files.isEmpty)
+    }
+
+    /// Versions that could go full screen wrote that mode; it reads as a plain window
+    /// and is written back as one.
+    @Test func fullscreenModeReadsAsWindowed() throws {
+        let old = #"{"window":{"display":null,"x":1,"y":2,"width":440,"height":620,"mode":"fullscreen"}}"#
+        let state = try AppState.decode(Data(old.utf8))
+        #expect(state.window == SavedWindow(display: nil, x: 1, y: 2, width: 440, height: 620, mode: .windowed))
+        #expect(state.json.contains(#""mode": "windowed""#))
+        let maximized = #"{"window":{"x":1,"y":2,"width":440,"height":620,"mode":"maximized"}}"#
+        #expect(try AppState.decode(Data(maximized.utf8)).window?.mode == .maximized)
+        #expect(throws: (any Error).self) {
+            try AppState.decode(Data(#"{"window":{"x":1,"y":2,"width":3,"height":4,"mode":"tiled"}}"#.utf8))
+        }
+    }
+
+    @Test func floatOnTopRoundTrips() throws {
+        var state = AppState()
+        #expect(state.json.contains(#""float_on_top": false"#))
+        state.floatOnTop = true
+        #expect(state.json.contains(#""float_on_top": true"#))
+        #expect(try AppState.decode(Data(state.json.utf8)).floatOnTop)
+        // Files from before the key existed.
+        #expect(try !AppState.decode(Data(#"{"compact":true,"files":[]}"#.utf8)).floatOnTop)
+    }
+
+    @Test func clearingTheRecentListKeepsTheOpenFile() {
+        var state = AppState()
+        for name in ["a", "b", "c"] {
+            state.touch(path: "/f/\(name)", title: name, position: 0, duration: 1)
+        }
+        state.remove(path: "/f/b")
+        #expect(state.files.map(\.path) == ["/f/c", "/f/a"])
+        state.removeAll(except: "/f/a")
+        #expect(state.files.map(\.path) == ["/f/a"])
+        state.removeAll(except: nil)
         #expect(state.files.isEmpty)
     }
 
@@ -31,6 +69,7 @@ import Testing
         #expect(state.volume == 0.35)
         #expect(!state.looping)
         #expect(!state.micAutoPause)
+        #expect(!state.floatOnTop)
         #expect(state.tab == .recent)
         #expect(state.window == SavedWindow(display: nil, x: 10, y: 20.5, width: 440, height: 620, mode: .windowed))
         #expect(state.appearance == .system)
@@ -84,6 +123,7 @@ import Testing
               "appearance": "light",
               "compact": true,
               "expanded_height": 566.0,
+              "float_on_top": false,
               "files": [
                 {
                   "path": "/music/A ｜ \\"B\\"/c\\\\d.m4a",
@@ -154,11 +194,12 @@ import Testing
         #expect(formatTime(0) == "0:00")
         #expect(formatTime(65) == "1:05")
         #expect(formatTime(10811) == "3:00:11")
-        #expect(ago(59) == "just now")
-        #expect(ago(300) == "5 min ago")
-        #expect(ago(7200) == "2 h ago")
-        #expect(ago(90000) == "yesterday")
-        #expect(ago(345600) == "4 days ago")
+        let english = Locale(identifier: "en_US")
+        #expect(ago(59, locale: english) == "just now")
+        #expect(ago(300, locale: english) == "5 minutes ago")
+        #expect(ago(7200, locale: english) == "2 hours ago")
+        #expect(ago(90000, locale: english) == "yesterday")
+        #expect(ago(345600, locale: english) == "4 days ago")
     }
 
     @Test func fileArgumentSkipsDefaultsOverrides() async {

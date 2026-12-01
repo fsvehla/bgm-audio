@@ -15,6 +15,12 @@ func after(_ seconds: Double, _ body: @escaping @MainActor () -> Void) -> Task<V
     }
 }
 
+/// Why a file did not open: a sentence for the alert, and the detail under it.
+struct OpenError: Equatable, Sendable {
+    var message: String
+    var detail: String
+}
+
 @MainActor
 final class PlayerController {
     static let skipSeconds = 10.0
@@ -32,7 +38,8 @@ final class PlayerController {
     private(set) var micApp: String?
     /// We paused because of the microphone, so we may resume when it stops.
     private(set) var autoPaused = false
-    private(set) var error: String?
+    /// A file that could not be opened. The window shows it once, then clears it.
+    private(set) var error: OpenError?
     /// A file is being read; `player` is nil until it is ready.
     private(set) var isLoading = false
 
@@ -116,7 +123,11 @@ final class PlayerController {
 
     private func finishOpen(path: String, track: Track?, artwork: MPMediaItemArtwork?, autoplay: Bool) {
         guard let track else {
-            error = "Can't play \(path)"
+            let name = URL(fileURLWithPath: path).lastPathComponent
+            error = OpenError(
+                message: "“\(name)” can’t be played.",
+                detail: Files.isFile(path)
+                    ? "Ambience can’t read this file as audio." : "The file is missing: \(path)")
             onChange()
             return
         }
@@ -152,11 +163,13 @@ final class PlayerController {
         onChange()
     }
 
-    func openRecent(_ index: Int) {
-        guard state.files.indices.contains(index) else { return }
+    func openRecent(path: String) {
+        guard let index = state.files.firstIndex(where: { $0.path == path }) else { return }
         let entry = state.files[index]
         guard let path = entry.resolve() else {
-            error = "Missing: \(entry.path)"
+            error = OpenError(
+                message: "“\(entry.title)” can’t be found.",
+                detail: "The file was moved or deleted: \(entry.path)")
             onChange()
             return
         }
@@ -166,10 +179,24 @@ final class PlayerController {
         open(path, autoplay: true)
     }
 
-    func forgetRecent(_ index: Int) {
-        state.remove(index: index)
+    /// Takes a file out of the recent list. The open file stays.
+    func forgetRecent(path: String) {
+        guard path != player?.track.path else { return }
+        state.remove(path: path)
         state.save()
         onChange()
+    }
+
+    /// Open Recent → Clear Menu: forgets every file except the open one.
+    func clearRecent() {
+        state.removeAll(except: player?.track.path)
+        state.save()
+        onChange()
+    }
+
+    /// The window has shown the error.
+    func clearError() {
+        error = nil
     }
 
     // MARK: Playback
@@ -283,6 +310,18 @@ final class PlayerController {
         }
         state.save()
         onChange()
+    }
+
+    func toggleFloatOnTop() {
+        state.floatOnTop.toggle()
+        state.save()
+        onChange()
+    }
+
+    /// The window was closed: playback goes on, the position is on disk.
+    func saveNow() {
+        record()
+        state.save()
     }
 
     /// Remembers the window frame.

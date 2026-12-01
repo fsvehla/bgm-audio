@@ -24,17 +24,24 @@ Requires macOS 14.2. Updates through Sparkle
 - Now Playing, media keys and Control Center. Skip buttons go to the
   previous/next chapter, or ±10 s without chapters
 - Remembers the last file, the position in every file, volume, loop,
-  appearance and window frame. Recent files list. Moved files are found again
+  appearance and window frame. Moved files are found again
+- Recent files: in the window and in File → Open Recent. Remove one with
+  Delete, a swipe or the context menu (which also has Show in Finder)
 - Pauses while another app uses the microphone (calls), resumes afterwards.
-  Can be turned off
+  Turn it off in Playback → Pause While the Microphone Is in Use
 - Mini player mode, with the desktop blurred behind it
-- Light/dark follows the system, or is set in the View menu. Accent colour
+- Closing the window keeps the music playing. Click the Dock icon or choose
+  Window → Ambience to get the window back. ⌘Q quits
+- View → Float on Top keeps the window above other apps
+- The Dock icon's menu has Play/Pause and previous/next chapter
+- Zoom (the green button) makes the window as tall as its list
+- Light/dark follows the system, or is set in View → Appearance. Accent colour
   and window colours are the system's
 
 ## Usage
 
-Open a file with ⌘O, by dropping it on the window or the Dock icon, from
-Finder (Open With → Ambience), or by passing the path:
+Open an audio file with ⌘O, by dropping it on the window or the Dock icon, from
+File → Open Recent, from Finder (Open With → Ambience), or by passing the path:
 `Ambience.app/Contents/MacOS/Ambience <file>`. Ambience does not become the
 default audio player; to make it one, use Get Info → Open with → Change All.
 
@@ -43,10 +50,22 @@ default audio player; to make it one, use Get Info → Open with → Change All.
 | Space | Play/pause |
 | ← / → | −10 s / +10 s |
 | ⇧← / ⇧→ | Previous/next chapter |
-| ↑ / ↓ | Volume |
+| ⌘↑ / ⌘↓ | Volume |
+| ↑ / ↓ | Move the selection in the list |
+| Return | Play the selected chapter or file |
+| Delete | Remove the selected file from Recent |
 | ⌘O | Open |
+| ⌘W | Close the window (playback goes on) |
+| ⌘0 | Show the window |
 | ⌘⇧M | Mini player on/off (also Window → Mini Player) |
 | ⌘M | Minimize |
+
+In the list, a click plays a chapter. In Recent a click selects a file and a
+double-click plays it.
+
+Space and the arrow keys work while the player window has the keyboard. With
+Full Keyboard Access on, Tab moves between the controls, and Space presses the
+control that has the focus.
 
 State is kept in `~/Library/Application Support/bgm-audio/state.json`.
 

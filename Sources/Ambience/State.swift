@@ -15,8 +15,22 @@ enum Appearance: String, Decodable, Sendable {
     case system, light, dark
 }
 
+/// The app no longer goes full screen. Older versions wrote "fullscreen"; it still
+/// reads, as a plain window.
 enum WindowMode: String, Decodable, Sendable {
-    case windowed, maximized, fullscreen
+    case windowed, maximized
+
+    init(from decoder: Decoder) throws {
+        let text = try decoder.singleValueContainer().decode(String.self)
+        if text == "fullscreen" {
+            self = .windowed
+        } else if let mode = WindowMode(rawValue: text) {
+            self = mode
+        } else {
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "unknown window mode \(text)"))
+        }
+    }
 }
 
 struct SavedWindow: Decodable, Equatable, Sendable {
@@ -97,6 +111,8 @@ struct AppState: Decodable, Sendable {
     var compact = false
     /// Window height to return to when leaving the mini player.
     var expandedHeight: Float?
+    /// View menu: the window stays above other apps' windows.
+    var floatOnTop = false
     /// Most recently played first. The first entry is the session to restore.
     var files: [FileEntry] = []
 
@@ -104,6 +120,7 @@ struct AppState: Decodable, Sendable {
         case version, volume, looping, tab, window, appearance, compact, files
         case micAutoPause = "mic_auto_pause"
         case expandedHeight = "expanded_height"
+        case floatOnTop = "float_on_top"
     }
 
     init() {}
@@ -120,6 +137,7 @@ struct AppState: Decodable, Sendable {
         appearance = try c.decodeIfPresent(Appearance.self, forKey: .appearance) ?? appearance
         compact = try c.decodeIfPresent(Bool.self, forKey: .compact) ?? compact
         expandedHeight = try c.decodeIfPresent(Float.self, forKey: .expandedHeight)
+        floatOnTop = try c.decodeIfPresent(Bool.self, forKey: .floatOnTop) ?? floatOnTop
         files = try c.decodeIfPresent([FileEntry].self, forKey: .files) ?? files
     }
 
@@ -197,6 +215,7 @@ struct AppState: Decodable, Sendable {
             ("appearance", .string(appearance.rawValue)),
             ("compact", .bool(compact)),
             ("expanded_height", expandedHeight.map(JSON.float) ?? .null),
+            ("float_on_top", .bool(floatOnTop)),
             ("files", .array(files)),
         ])
         var out = ""
@@ -238,10 +257,13 @@ struct AppState: Decodable, Sendable {
         }
     }
 
-    mutating func remove(index: Int) {
-        if files.indices.contains(index) {
-            files.remove(at: index)
-        }
+    mutating func remove(path: String) {
+        files.removeAll { $0.path == path }
+    }
+
+    /// Empties the recent list, except for `path` (the open file).
+    mutating func removeAll(except path: String?) {
+        files.removeAll { $0.path != path }
     }
 }
 

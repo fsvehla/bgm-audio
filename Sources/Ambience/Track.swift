@@ -99,13 +99,21 @@ func formatTime(_ seconds: Double) -> String {
     return h > 0 ? "\(h):\(pad(m)):\(pad(s))" : "\(m):\(pad(s))"
 }
 
-/// "just now", "5 min ago", "3 h ago", "yesterday", "4 days ago".
-func ago(_ seconds: UInt64) -> String {
-    switch seconds {
-    case ..<60: "just now"
-    case ..<3600: "\(seconds / 60) min ago"
-    case ..<86400: "\(seconds / 3600) h ago"
-    case ..<172800: "yesterday"
-    default: "\(seconds / 86400) days ago"
+/// How long ago, in the system's words: "5 minutes ago", "yesterday", "last week".
+func ago(_ seconds: UInt64, locale: Locale = .current) -> String {
+    if seconds < 60 {
+        return "just now"
     }
+    let formatter = RelativeDateTimeFormatter()
+    formatter.locale = locale
+    formatter.dateTimeStyle = .named
+    return formatter.localizedString(fromTimeInterval: -Double(seconds))
+}
+
+/// A time for VoiceOver: "42 minutes, 1 second".
+func spokenTime(_ seconds: Double) -> String {
+    let formatter = DateComponentsFormatter()
+    formatter.unitsStyle = .full
+    formatter.allowedUnits = [.hour, .minute, .second]
+    return formatter.string(from: max(0, seconds.isFinite ? seconds.rounded(.down) : 0)) ?? formatTime(seconds)
 }

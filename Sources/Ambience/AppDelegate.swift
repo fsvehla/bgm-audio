@@ -3,7 +3,7 @@
 import AppKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private static let appName = "Ambience"
 
     private var controller: PlayerController!
@@ -15,10 +15,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// The file named on the command line. AppKit may also report it as an opened
     /// file while launching; that report is skipped.
     private var argumentPath: String?
+    /// File → Open Recent, filled from the recent list each time it opens.
+    private let recentMenu = NSMenu(title: "Open Recent")
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // One window, no tab bar and no tab items in the View and Window menus.
         NSWindow.allowsAutomaticWindowTabbing = false
+        // The window doesn't go full screen, so the View menu gets no item for it.
+        UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
         argumentPath = Self.fileArgument().map(Files.canonical)
     }
 
@@ -56,11 +60,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         if !paths.isEmpty {
             controller.open(paths, autoplay: true)
+            windowController.show()
             NSApp.activate()
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// Closing the window leaves the music playing; ⌘Q quits.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// A click on the Dock icon brings the closed window back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows {
+            windowController?.show()
+        }
+        return true
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard let controller else { return nil }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let hasChapters = !(controller.player?.track.chapters.isEmpty ?? true)
+        for (title, action, enabled) in [
+            (controller.isPlaying ? "Pause" : "Play", #selector(togglePlay), controller.player != nil),
+            ("Previous Chapter", #selector(previousChapter), hasChapters),
+            ("Next Chapter", #selector(nextChapter), hasChapters),
+        ] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+        return menu
+    }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
@@ -116,7 +148,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         func arrow(_ key: Int) -> String { String(UnicodeScalar(UInt16(key)).map(Character.init) ?? " ") }
 
         // Outside the .app bundle there is no updater and no menu item for it.
-        var app: [NSMenuItem] = []
+        var app: [NSMenuItem] = [
+            standard("About \(Self.appName)", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            .separator(),
+        ]
         if updater != nil {
             app += [own("Check for Updates…", #selector(checkForUpdates)), .separator()]
         }
@@ -135,50 +170,116 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         ]
         _ = add(Self.appName, app)
 
-        _ = add("File", [own("Open…", #selector(open), "o", .command)])
+        let recent = NSMenuItem(title: "Open Recent", action: nil, keyEquivalent: "")
+        recentMenu.delegate = self
+        recent.submenu = recentMenu
+        _ = add("File", [
+            own("Open…", #selector(open), "o", .command),
+            recent,
+            .separator(),
+            standard("Close", #selector(NSWindow.performClose(_:)), "w"),
+        ])
 
-        _ = add("View", [
+        let appearance = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
+        appearance.submenu = NSMenu(title: "Appearance")
+        appearance.submenu?.items = [
             own("Follow System", #selector(followSystem)),
-            own("Light Mode", #selector(lightMode)),
-            own("Dark Mode", #selector(darkMode)),
+            own("Light", #selector(lightMode)),
+            own("Dark", #selector(darkMode)),
+        ]
+        _ = add("View", [
+            appearance,
+            .separator(),
+            own("Float on Top", #selector(toggleFloatOnTop)),
         ])
 
         _ = add("Playback", [
-            own("Play/Pause", #selector(togglePlay), " "),
+            own("Play", #selector(togglePlay), " "),
             .separator(),
-            own("Back 10s", #selector(skipBack), arrow(NSLeftArrowFunctionKey)),
-            own("Forward 10s", #selector(skipForward), arrow(NSRightArrowFunctionKey)),
+            own("Back 10 Seconds", #selector(skipBack), arrow(NSLeftArrowFunctionKey)),
+            own("Forward 10 Seconds", #selector(skipForward), arrow(NSRightArrowFunctionKey)),
             own("Previous Chapter", #selector(previousChapter), arrow(NSLeftArrowFunctionKey), .shift),
             own("Next Chapter", #selector(nextChapter), arrow(NSRightArrowFunctionKey), .shift),
             .separator(),
-            own("Volume Up", #selector(volumeUp), arrow(NSUpArrowFunctionKey)),
-            own("Volume Down", #selector(volumeDown), arrow(NSDownArrowFunctionKey)),
+            own("Increase Volume", #selector(volumeUp), arrow(NSUpArrowFunctionKey), .command),
+            own("Decrease Volume", #selector(volumeDown), arrow(NSDownArrowFunctionKey), .command),
+            .separator(),
+            own("Loop", #selector(toggleLoop)),
+            own("Pause While the Microphone Is in Use", #selector(toggleMicAutoPause)),
         ])
 
-        // As the app's Windows menu, macOS adds the window list and "Bring All to Front".
+        // The window is not in the automatic window list: it has an item of its
+        // own, which also brings it back after it was closed.
         NSApp.windowsMenu = add("Window", [
             standard("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
             standard("Zoom", #selector(NSWindow.performZoom(_:))),
             .separator(),
             own("Mini Player", #selector(toggleMiniPlayer), "m", [.command, .shift]),
+            .separator(),
+            own(Self.appName, #selector(showWindow), "0", .command),
         ])
         return main
+    }
+
+    /// File → Open Recent: the recent list by title, most recent first, then Clear Menu.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === recentMenu, let controller else { return }
+        menu.removeAllItems()
+        for entry in controller.state.files {
+            let title = entry.title.isEmpty ? URL(fileURLWithPath: entry.path).lastPathComponent : entry.title
+            let item = NSMenuItem(title: title, action: #selector(openRecent(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry.path
+            menu.addItem(item)
+        }
+        if !controller.state.files.isEmpty {
+            menu.addItem(.separator())
+        }
+        let clear = NSMenuItem(title: "Clear Menu", action: #selector(clearRecent), keyEquivalent: "")
+        clear.target = self
+        menu.addItem(clear)
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard let controller, let windowController else { return false }
         let state = controller.state
+        let player = controller.player
         switch item.action {
         case #selector(followSystem): item.state = state.appearance == .system ? .on : .off
         case #selector(lightMode): item.state = state.appearance == .light ? .on : .off
         case #selector(darkMode): item.state = state.appearance == .dark ? .on : .off
         case #selector(toggleMiniPlayer): item.state = state.compact ? .on : .off
-        case #selector(checkForUpdates): return true
+        case #selector(toggleFloatOnTop): item.state = state.floatOnTop ? .on : .off
+        case #selector(toggleLoop): item.state = state.looping ? .on : .off
+        case #selector(toggleMicAutoPause): item.state = state.micAutoPause ? .on : .off
+        case #selector(showWindow):
+            item.state = windowController.window.isVisible && windowController.window.isMainWindow ? .on : .off
+        case #selector(clearRecent):
+            // The open file stays in the list.
+            return state.files.contains { $0.path != player?.track.path }
+        case #selector(openRecent(_:)):
+            return !controller.isLoading
+        case #selector(togglePlay):
+            item.title = controller.isPlaying ? "Pause" : "Play"
+            return player != nil && !isBareKeyElsewhere(item)
+        case #selector(skipBack), #selector(skipForward):
+            return player != nil && !isBareKeyElsewhere(item)
+        case #selector(previousChapter), #selector(nextChapter):
+            return !(player?.track.chapters.isEmpty ?? true) && !isBareKeyElsewhere(item)
         default: break
         }
-        // Keys like Space and the arrows are for the player window only, not for
-        // the Open panel or Sparkle's windows.
-        return NSApp.keyWindow === windowController.window
+        return true
+    }
+
+    /// Space and the arrows are playback keys in the player window only. In the Open
+    /// panel, an alert or Sparkle's windows they keep their usual meaning. Chosen
+    /// with the mouse, the same items work wherever the keyboard is.
+    private func isBareKeyElsewhere(_ item: NSMenuItem) -> Bool {
+        guard let event = NSApp.currentEvent, event.type == .keyDown,
+            !event.modifierFlags.contains(.command),
+            event.charactersIgnoringModifiers?.lowercased() == item.keyEquivalent
+        else { return false }
+        return NSApp.keyWindow !== windowController.window
     }
 
     @objc private func checkForUpdates() { updater?.checkForUpdates() }
@@ -194,4 +295,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func volumeUp() { controller.setVolume(controller.state.volume + 0.05) }
     @objc private func volumeDown() { controller.setVolume(controller.state.volume - 0.05) }
     @objc private func toggleMiniPlayer() { windowController.toggleCompact() }
+    @objc private func toggleFloatOnTop() { controller.toggleFloatOnTop() }
+    @objc private func toggleLoop() { controller.toggleLoop() }
+    @objc private func toggleMicAutoPause() { controller.toggleMicAutoPause() }
+    @objc private func showWindow() { windowController.show() }
+    @objc private func clearRecent() { controller.clearRecent() }
+
+    @objc private func openRecent(_ sender: NSMenuItem) {
+        if let path = sender.representedObject as? String {
+            controller.openRecent(path: path)
+            windowController.show()
+        }
+    }
 }

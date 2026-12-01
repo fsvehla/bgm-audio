@@ -2,11 +2,12 @@
 // drops and remembering the frame.
 
 import AppKit
+import UniformTypeIdentifiers
 
 @MainActor
 final class MainWindowController: NSObject, NSWindowDelegate {
     static let defaultSize = NSSize(width: 440, height: 620)
-    /// Fits the controls row: transport buttons, the mini player toggle and padding.
+    /// Fits the controls row: loop, transport buttons, the mini player toggle and padding.
     static let minimumSize = NSSize(width: 392, height: 200)
     /// Room for the traffic lights: the content runs under the title bar.
     private static let topInset: CGFloat = 46
@@ -19,16 +20,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let root: RootView
     private let playerView: PlayerView
     private let listsView: ListsView
-    private let errorLabel = label(size: 12, color: .systemRed, truncate: .byTruncatingMiddle)
     private var content: NSStackView!
     private var fullBottom: NSLayoutConstraint!
     private var compactBottom: NSLayoutConstraint!
     private var frameSave: Task<Void, Never>?
-    /// The frame to come back to, noted when the window goes full screen.
-    private var fullScreenRestore: SavedWindow?
     private var restoredMode = WindowMode.windowed
     /// Frame changes count from when the window is on screen, not while it is set up.
     private var tracksFrame = false
+    private var shownBefore = false
 
     init(controller: PlayerController) {
         self.controller = controller
@@ -47,13 +46,22 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
+        // A small player has no use for a screen of its own: the green button zooms
+        // to fit the content instead.
+        window.collectionBehavior = [.fullScreenNone]
+        // Dragged by any empty spot, like the system's mini players.
+        window.isMovableByWindowBackground = true
+        // The Window menu has an item of its own for the one window.
+        window.isExcludedFromWindowsMenu = true
+        // Tab reaches every control when Full Keyboard Access is on.
+        window.autorecalculatesKeyViewLoop = true
         window.contentMinSize = Self.minimumSize
         window.delegate = self
         window.contentView = root
         // The content view is the full frame, so this is the saved frame exactly.
         window.setFrame(frame, display: false)
 
-        content = stack(.vertical, spacing: 16, alignment: .leading, [playerView, errorLabel, listsView])
+        content = stack(.vertical, spacing: 16, alignment: .leading, [playerView, listsView])
         content.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(content)
         fullBottom = content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -Self.padding)
@@ -68,7 +76,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: Self.padding),
             content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -Self.padding),
             playerView.widthAnchor.constraint(equalTo: content.widthAnchor),
-            errorLabel.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
             listsView.widthAnchor.constraint(equalTo: content.widthAnchor),
         ])
         playerView.setContentHuggingPriority(.required, for: .vertical)
@@ -76,6 +83,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         playerView.onToggleCompact = { [weak self] in self?.toggleCompact() }
         playerView.onOpen = { [weak self] in self?.promptOpen() }
         root.onDrop = { [weak self] path in self?.controller.open(path, autoplay: true) }
+        root.onArrow = { [weak self] event in self?.listsView.takeKey(event) }
         controller.onChange = { [weak self] in self?.refresh() }
         NotificationCenter.default.addObserver(
             self, selector: #selector(systemColorsChanged),
@@ -83,12 +91,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         refresh()
     }
 
+    /// Brings the window up: at launch, and again after it was closed.
     func show() {
         window.makeKeyAndOrderFront(nil)
-        switch restoredMode {
-        case .windowed: break
-        case .maximized: window.zoom(nil)
-        case .fullscreen: window.toggleFullScreen(nil)
+        guard !shownBefore else { return }
+        shownBefore = true
+        // The keys are for playback until the list is clicked or an arrow asks for it.
+        window.makeFirstResponder(root)
+        if restoredMode == .maximized {
+            window.zoom(nil)
         }
         DispatchQueue.main.async { self.tracksFrame = true }
     }
@@ -96,10 +107,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     /// Shows the controller's current state.
     private func refresh() {
         let compact = controller.state.compact
-        errorLabel.stringValue = controller.error ?? ""
-        errorLabel.isHidden = controller.error == nil
+        if compact {
+            listsView.resignKeyboard(to: root)
+        }
         listsView.isHidden = compact
-        // Full window: the lists fill the rest. Mini player: spare room stays empty.
+        // Full window: the lists fill the rest. Mini player: nothing below the controls.
         if compact {
             fullBottom.isActive = false
             compactBottom.isActive = true
@@ -112,15 +124,37 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             window.isOpaque = !compact
             window.backgroundColor = compact ? .clear : .windowBackgroundColor
         }
+        let level: NSWindow.Level = controller.state.floatOnTop ? .floating : .normal
+        if window.level != level {
+            window.level = level
+        }
         playerView.refresh()
         if !compact {
             listsView.refresh()
+        }
+        fitHeight()
+        if let error = controller.error {
+            controller.clearError()
+            present(error)
         }
     }
 
     @objc private func systemColorsChanged() {
         root.needsDisplay = true
         refresh()
+    }
+
+    /// A file that would not open: an alert on the window.
+    private func present(_ error: OpenError) {
+        if !window.isVisible || window.isMiniaturized {
+            window.makeKeyAndOrderFront(nil)
+        }
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = error.message
+        alert.informativeText = error.detail
+        alert.beginSheetModal(for: window)
     }
 
     // MARK: Actions
@@ -130,7 +164,13 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
+        // Audio and video: AVFoundation plays the sound of an .mp4 or .mov too.
+        panel.allowedContentTypes = [.audiovisualContent]
         panel.prompt = "Open"
+        if controller.state.floatOnTop {
+            // Otherwise the panel could open underneath the floating player.
+            panel.level = .modalPanel
+        }
         panel.begin { [weak self] response in
             if response == .OK, let url = panel.url {
                 self?.controller.open(url.path, autoplay: true)
@@ -161,27 +201,66 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             Self.topInset + playerView.fittingSize.height + Self.padding)
     }
 
+    /// The mini player has one height: it can be made wider, not taller. The full
+    /// window is free again.
+    private func fitHeight() {
+        guard controller.state.compact else {
+            if window.contentMaxSize.height != .greatestFiniteMagnitude {
+                window.contentMinSize = Self.minimumSize
+                window.contentMaxSize = NSSize(
+                    width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+            }
+            return
+        }
+        // While a file is being read the player shows nothing to measure.
+        guard !controller.isLoading else { return }
+        let height = compactHeight
+        if window.contentMinSize.height != height || window.contentMaxSize.height != height {
+            window.contentMinSize = NSSize(width: Self.minimumSize.width, height: height)
+            window.contentMaxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: height)
+        }
+        if abs(window.frame.height - height) > 0.5 {
+            resize(height: height)
+        }
+    }
+
     /// Switches between the full window and the mini player, resizing the window.
     func toggleCompact() {
-        let current = window.frame
         if controller.state.compact {
             controller.setCompact(false, expandedHeight: nil)
             resize(height: CGFloat(controller.state.expandedHeight ?? Float(Self.defaultSize.height)))
         } else {
-            // In full screen the frame is the display's: keep the height from before.
-            let fullScreen = window.styleMask.contains(.fullScreen)
-            controller.setCompact(true, expandedHeight: fullScreen ? nil : Float(current.height))
-            resize(height: compactHeight)
+            // The refresh that follows gives the window the mini player's height.
+            controller.setCompact(true, expandedHeight: Float(window.frame.height))
         }
     }
 
     /// The top-left corner stays where it is.
     private func resize(height: CGFloat) {
-        guard !window.styleMask.contains(.fullScreen) else { return }
         var frame = window.frame
         frame.origin.y += frame.height - height
         frame.size.height = height
         window.setFrame(frame, display: true, animate: false)
+    }
+
+    /// Zoom (the green button, Window → Zoom): as tall as the content needs, so
+    /// every chapter or recent file shows, within the screen. The width stays.
+    func windowWillUseStandardFrame(_ window: NSWindow, defaultFrame newFrame: NSRect) -> NSRect {
+        var frame = window.frame
+        guard !controller.state.compact else { return frame }
+        root.layoutSubtreeIfNeeded()
+        let ideal =
+            Self.topInset + playerView.fittingSize.height + content.spacing + listsView.idealHeight
+            + Self.padding
+        let height = min(max(ideal.rounded(.up), Self.minimumSize.height), newFrame.height)
+        frame.origin.y = max(newFrame.minY, frame.maxY - height)
+        frame.size.height = height
+        return frame
+    }
+
+    /// Closing does not quit: playback goes on. The position is saved as on quit.
+    func windowWillClose(_ notification: Notification) {
+        controller.saveNow()
     }
 
     // MARK: Window frame
@@ -189,15 +268,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     func windowDidMove(_ notification: Notification) { frameChanged() }
     func windowDidResize(_ notification: Notification) { frameChanged() }
     func windowDidChangeScreen(_ notification: Notification) { frameChanged() }
-
-    func windowWillEnterFullScreen(_ notification: Notification) {
-        fullScreenRestore = savedFrame(mode: .fullscreen)
-    }
-
-    func windowDidExitFullScreen(_ notification: Notification) {
-        fullScreenRestore = nil
-        frameChanged()
-    }
 
     /// Remembers the window frame; saved once the window stops moving.
     private func frameChanged() {
@@ -207,10 +277,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     private func saveFrame() {
-        let saved =
-            window.styleMask.contains(.fullScreen)
-            ? fullScreenRestore : savedFrame(mode: .windowed)
-        if let saved {
+        if let saved = savedFrame(mode: .windowed) {
             controller.setWindow(saved)
         }
     }
@@ -276,6 +343,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 @MainActor
 final class RootView: NSView {
     var onDrop: (String) -> Void = { _ in }
+    /// ↑ or ↓ pressed while no control had the keyboard.
+    var onArrow: (NSEvent) -> Void = { _ in }
     var isTranslucent = false {
         didSet {
             if isTranslucent != oldValue {
@@ -288,6 +357,7 @@ final class RootView: NSView {
     private let backdrop: NSView
     private let hasGlass: Bool
     private let tint = TintView()
+    private let dropRing = DropRing()
 
     init() {
         if #available(macOS 26.0, *) {
@@ -307,12 +377,35 @@ final class RootView: NSView {
         super.init(frame: .zero)
         updateGlassTint()
         backdrop.isHidden = true
-        for view in [backdrop, tint] as [NSView] {
+        dropRing.isHidden = true
+        for view in [backdrop, tint, dropRing] as [NSView] {
             view.autoresizingMask = [.width, .height]
             view.frame = bounds
             addSubview(view)
         }
         registerForDraggedTypes([.fileURL])
+    }
+
+    /// The ring stays above whatever the window puts in.
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if subview !== dropRing, subviews.last !== dropRing {
+            addSubview(dropRing, positioned: .above, relativeTo: nil)
+        }
+    }
+
+    // The window's resting first responder: keys nobody else wants pass through
+    // here on their way to the menus.
+    override var acceptsFirstResponder: Bool { true }
+    override var canBecomeKeyView: Bool { false }
+
+    override func keyDown(with event: NSEvent) {
+        let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+        if plain, event.keyCode == 125 || event.keyCode == 126 {
+            onArrow(event)
+        } else {
+            super.keyDown(with: event)
+        }
     }
 
     @available(*, unavailable)
@@ -332,20 +425,49 @@ final class RootView: NSView {
         }
     }
 
+    /// The first audio or video file of a drag; other files are not for this app.
     private func droppedPath(_ sender: NSDraggingInfo) -> String? {
         let urls = sender.draggingPasteboard.readObjects(
             forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
-        return urls?.first?.path
+        return urls?.first(where: Self.isMedia)?.path
+    }
+
+    static func isMedia(_ url: URL) -> Bool {
+        let type = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType
+        return type?.conforms(to: .audiovisualContent) ?? false
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        droppedPath(sender) == nil ? [] : .copy
+        let accepted = droppedPath(sender) != nil
+        dropRing.isHidden = !accepted
+        return accepted ? .copy : []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        dropRing.isHidden = true
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        dropRing.isHidden = true
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        dropRing.isHidden = true
         guard let path = droppedPath(sender) else { return false }
         onDrop(path)
         return true
+    }
+}
+
+/// Shown while an audio file is dragged over the window: a ring in the accent colour.
+private final class DropRing: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 5), xRadius: 12, yRadius: 12)
+        path.lineWidth = 3
+        NSColor.controlAccentColor.setStroke()
+        path.stroke()
     }
 }
 
