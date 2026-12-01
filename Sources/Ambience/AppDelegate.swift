@@ -6,6 +6,10 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     private static let appName = "Ambience"
 
+    /// The state as it was saved. The controller takes it over.
+    private let savedState = AppState.load()
+    /// The file this launch will most likely show, read while AppKit starts up.
+    private var preload: TrackPreload?
     private var controller: PlayerController!
     private var windowController: MainWindowController!
     private var updater: Updater?
@@ -14,25 +18,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var launched = false
     /// The file named on the command line. AppKit may also report it as an opened
     /// file while launching; that report is skipped.
-    private var argumentPath: String?
-    /// File → Open Recent, filled from the recent list each time it opens.
-    private let recentMenu = NSMenu(title: "Open Recent")
+    private let argumentPath = AppDelegate.fileArgument().map(Files.canonical)
+    /// File → Open Recent, filled from the recent list each time it opens. Lazy: this
+    /// object is created before NSApplication, and makes nothing of AppKit's until then.
+    private lazy var recentMenu = NSMenu(title: "Open Recent")
+
+    /// Created before AppKit starts: what doesn't need AppKit begins here, on other
+    /// threads, and is ready (or nearly) by the time the window is built.
+    override init() {
+        super.init()
+        // The file from the command line, otherwise the last session's (if it is
+        // where it was; a moved file is looked up later). A file from Finder is
+        // not known yet: it is read when it arrives, and this read is dropped.
+        let path = argumentPath ?? savedState.files.first.map(\.path).map(Files.canonical)
+        if let path, Files.isFile(path) {
+            preload = TrackPreload(path: path)
+        }
+    }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         // One window, no tab bar and no tab items in the View and Window menus.
         NSWindow.allowsAutomaticWindowTabbing = false
         // The window doesn't go full screen, so the View menu gets no item for it.
         UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
-        argumentPath = Self.fileArgument().map(Files.canonical)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let state = AppState.load()
+        LaunchTrace.mark("didFinishLaunching")
+        let state = savedState
         MainWindowController.apply(state.appearance)
         updater = Updater()
         NSApp.mainMenu = makeMenus()
 
         controller = PlayerController(state: state)
+        controller.preload = preload
+        preload = nil
         // Started before the window exists, so the window never shows its "nothing
         // open" state while the file is being read.
         // A file from Finder or the command line, otherwise the last session (paused).
@@ -44,11 +64,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             controller.restore()
         }
         pendingOpens = []
+        controller.preload = nil
         launched = true
+        LaunchTrace.mark("open-started")
 
         windowController = MainWindowController(controller: controller)
+        LaunchTrace.mark("window-built")
         windowController.show()
+        LaunchTrace.mark("window-shown")
         NSApp.activate()
+        LaunchTrace.watch(controller, windowController.window)
     }
 
     /// Finder "Open With", double-click, a drop on the Dock icon.

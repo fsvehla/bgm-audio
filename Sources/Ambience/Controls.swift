@@ -2,6 +2,7 @@
 
 import AppKit
 import ImageIO
+import os
 
 extension NSFont {
     /// The system font of a text style, optionally heavier and with fixed-width
@@ -147,7 +148,7 @@ final class MarkerOverlay: NSView {
 /// Cover art fitted into a box, scaled once to the pixels it covers on screen.
 final class ArtworkView: NSView {
     /// Wide enough for a 16:9 video thumbnail, low enough to keep the header short.
-    static let box = NSSize(width: 96, height: 64)
+    nonisolated static let box = NSSize(width: 96, height: 64)
 
     private var data: Data?
     private var imageSize: NSSize?
@@ -172,14 +173,7 @@ final class ArtworkView: NSView {
     func setArtwork(_ data: Data?) {
         guard data != self.data else { return }
         self.data = data
-        imageSize = nil
-        if let data, let source = CGImageSourceCreateWithData(data as CFData, nil),
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-            let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
-            let height = properties[kCGImagePropertyPixelHeight] as? CGFloat, width > 0, height > 0
-        {
-            imageSize = NSSize(width: width, height: height)
-        }
+        imageSize = data.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }.flatMap(Self.pixelSize)
         renderedScale = 0
         invalidateIntrinsicContentSize()
         render()
@@ -188,8 +182,56 @@ final class ArtworkView: NSView {
     /// Without artwork: a square placeholder.
     override var intrinsicContentSize: NSSize {
         guard let imageSize else { return NSSize(width: Self.box.height, height: Self.box.height) }
-        let fit = min(Self.box.width / imageSize.width, Self.box.height / imageSize.height)
+        return Self.fitted(imageSize)
+    }
+
+    nonisolated private static func pixelSize(of source: CGImageSource) -> NSSize? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
+            let height = properties[kCGImagePropertyPixelHeight] as? CGFloat, width > 0, height > 0
+        else { return nil }
+        return NSSize(width: width, height: height)
+    }
+
+    /// The size in points of an image of `imageSize` pixels, fitted into the box.
+    nonisolated private static func fitted(_ imageSize: NSSize) -> NSSize {
+        let fit = min(box.width / imageSize.width, box.height / imageSize.height)
         return NSSize(width: (imageSize.width * fit).rounded(), height: (imageSize.height * fit).rounded())
+    }
+
+    /// ImageIO scales down with a high-quality filter; a big cover drawn small
+    /// by the layer alone would alias.
+    nonisolated private static func thumbnail(_ source: CGImageSource, imageSize: NSSize, scale: CGFloat)
+        -> CGImage?
+    {
+        let size = fitted(imageSize)
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(size.width, size.height) * scale,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    /// A cover scaled before the view asked for it.
+    private struct Prepared: @unchecked Sendable {
+        let data: Data
+        let scale: CGFloat
+        let image: CGImage
+    }
+
+    nonisolated private static let prepared = OSAllocatedUnfairLock<Prepared?>(initialState: nil)
+
+    /// Scales a cover on the calling thread, for the view to pick up: at launch the
+    /// file is read while the window is built, and decoding the cover (10 to 20 ms)
+    /// would otherwise hold up the window. The display's scale is a guess (2, as on
+    /// every Mac's own display); with another scale the view scales the cover itself.
+    nonisolated static func prepare(_ data: Data, scale: CGFloat = 2) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let imageSize = pixelSize(of: source),
+            let image = thumbnail(source, imageSize: imageSize, scale: scale)
+        else { return }
+        prepared.withLock { $0 = Prepared(data: data, scale: scale, image: image) }
     }
 
     override func viewDidChangeBackingProperties() {
@@ -207,25 +249,26 @@ final class ArtworkView: NSView {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         guard scale != renderedScale else { return }
         renderedScale = scale
-        guard let data, imageSize != nil,
-            let source = CGImageSourceCreateWithData(data as CFData, nil)
-        else {
+        guard let data, let imageSize else {
             layer?.contents = nil
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 layer?.backgroundColor = NSColor.quaternarySystemFill.cgColor
             }
             return
         }
-        // ImageIO scales down with a high-quality filter; a big cover drawn small
-        // by the layer alone would alias.
-        let size = intrinsicContentSize
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(size.width, size.height) * scale,
-        ]
         layer?.backgroundColor = nil
-        layer?.contents = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        // Used once: it is the cover of the file the app launched with.
+        let prepared = Self.prepared.withLock { prepared in
+            defer { prepared = nil }
+            return prepared
+        }
+        if let prepared, prepared.scale == scale, prepared.data == data {
+            layer?.contents = prepared.image
+        } else {
+            layer?.contents = CGImageSourceCreateWithData(data as CFData, nil).flatMap {
+                Self.thumbnail($0, imageSize: imageSize, scale: scale)
+            }
+        }
     }
 }
 

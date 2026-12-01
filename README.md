@@ -92,6 +92,10 @@ rm -rf /Applications/Ambience.app && ditto target/release/Ambience.app /Applicat
   the Dock shows a generic icon.
 - Debug builds read `AMBIENCE_STATE_FILE` as the state file, to try things
   without touching the real state.
+- To time the launch of optimized code, build with
+  `swift build -c release -Xswiftc -DAMBIENCE_TRACE`. That build prints the launch
+  steps with their times to stderr and reads `AMBIENCE_STATE_FILE` too
+  (`LaunchTrace.swift` lists the steps). Normal builds contain none of it.
 
 Sources are in `Sources/Ambience`:
 
@@ -104,6 +108,7 @@ Sources are in `Sources/Ambience`:
 | `NowPlaying.swift`, `MicWatcher.swift`, `Updater.swift` | Now Playing, CoreAudio, Sparkle |
 | `MainWindowController.swift` | Window, mini player, window frame |
 | `PlayerView.swift`, `ListsView.swift`, `Controls.swift` | The window's contents |
+| `LaunchTrace.swift` | Launch timing, only in builds with `-DAMBIENCE_TRACE` |
 
 ## Release
 

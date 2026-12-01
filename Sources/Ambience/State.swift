@@ -150,6 +150,11 @@ struct AppState: Decodable, Sendable {
             return URL(fileURLWithPath: path)
         }
         #endif
+        #if AMBIENCE_TRACE
+        if let url = LaunchTrace.stateFile {
+            return url
+        }
+        #endif
         let base =
             FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: ".")

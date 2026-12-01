@@ -15,8 +15,12 @@ if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--state-roundt
 }
 #endif
 
-let app = NSApplication.shared
+LaunchTrace.mark("main")
+// Before AppKit starts, what can run beside its launch: the connection to the audio
+// server, and (in the delegate) reading the file the window will show.
+MicWatcher.connect()
 let delegate = AppDelegate()
+let app = NSApplication.shared
 app.delegate = delegate
 // Without a bundle (`swift run`) the app would start as a background process.
 app.setActivationPolicy(.regular)

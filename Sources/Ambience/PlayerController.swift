@@ -45,6 +45,9 @@ final class PlayerController {
 
     /// Called after every change the window should show.
     var onChange: @MainActor () -> Void = {}
+    /// A file that is already being read (at launch). The next `open` uses it if it
+    /// is the file to open.
+    var preload: TrackPreload?
 
     private var nowPlaying: NowPlaying!
     private var mic: MicWatcher!
@@ -73,7 +76,13 @@ final class PlayerController {
         }
         RunLoop.main.add(ticker, forMode: .common)
         self.ticker = ticker
-        evaluateMic()
+        // The first look at the microphone: shows who is recording. It pauses nothing.
+        mic.start { [weak self] recording in
+            guard let self else { return }
+            micApp = recording
+            LaunchTrace.mark("mic-ready")
+            onChange()
+        }
     }
 
     var isPlaying: Bool { player?.isPlaying ?? false }
@@ -98,11 +107,23 @@ final class PlayerController {
     func open(_ paths: [String], autoplay: Bool) {
         let paths = paths.map(Files.canonical)
         guard let path = paths.last else { return }
+        let preload = preload?.path == path ? preload : nil
+        self.preload = nil
         record()
         player?.pause()
         player = nil
-        isLoading = true
         generation += 1
+        // Read while the app was launching: the window opens with the file in it.
+        // Not when it is to play at once: starting playback waits for the audio
+        // server, and the window should not wait with it.
+        if !autoplay, paths.count == 1, let track = preload?.trackIfRead {
+            LaunchTrace.mark("preloaded")
+            finishOpen(
+                path: path, track: track, artwork: track.artwork.flatMap(NowPlaying.artwork(from:)),
+                autoplay: autoplay)
+            return
+        }
+        isLoading = true
         let generation = generation
         Task {
             for other in paths.dropLast() {
@@ -113,7 +134,8 @@ final class PlayerController {
                     position: self.state.entry(for: other)?.position ?? 0, duration: track.duration)
                 self.state.save()
             }
-            let track = await Track.load(path: path)
+            let track = if let preload { await preload.track } else { await Track.load(path: path) }
+            LaunchTrace.mark("load-end")
             let artwork = track?.artwork.flatMap(NowPlaying.artwork(from:))
             guard generation == self.generation else { return }
             self.isLoading = false
@@ -161,6 +183,7 @@ final class PlayerController {
         self.player = player
         publish(position: resume, playing: autoplay)
         onChange()
+        LaunchTrace.mark("opened")
     }
 
     func openRecent(path: String) {
@@ -361,7 +384,7 @@ final class PlayerController {
     }
 
     private func evaluateMic() {
-        micApp = mic.recordingApp()
+        micApp = MicWatcher.recordingApp()
         if state.micAutoPause {
             if micApp != nil && isPlaying {
                 pause()

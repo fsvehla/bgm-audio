@@ -1,6 +1,7 @@
 // What the app knows about an open file, read with AVAsset.
 
 import AVFoundation
+import os
 
 struct Chapter: Sendable {
     var title: String
@@ -89,6 +90,35 @@ struct Track: Sendable {
             !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
         return value
+    }
+}
+
+/// A file that is read while the app launches, so that the window can open with it.
+final class TrackPreload: Sendable {
+    let path: String
+    private let task: Task<Track?, Never>
+    private let finished = OSAllocatedUnfairLock<Track?>(initialState: nil)
+
+    init(path: String) {
+        self.path = path
+        task = Task.detached(priority: .userInitiated) { [finished] in
+            let track = await Track.load(path: path)
+            if let artwork = track?.artwork {
+                ArtworkView.prepare(artwork)
+            }
+            finished.withLock { $0 = track }
+            return track
+        }
+    }
+
+    /// The track, if it has been read by now. Nil also when the file can't be played.
+    var trackIfRead: Track? {
+        finished.withLock { $0 }
+    }
+
+    /// The track, once it has been read.
+    var track: Track? {
+        get async { await task.value }
     }
 }
 
